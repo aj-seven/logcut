@@ -1,0 +1,49 @@
+name: Bug Report
+description: Report a misclassified root cause, missed error, parser issue, or TUI bug.
+title: "[bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Area
+      options:
+        - Format detection / rule extraction (rules.toml)
+        - Root-cause vs cascade ranking (core/analyze.rs)
+        - Upstream catalog lookup (rules/catalog/*.toml)
+        - Normalizer (ANSI / CR / GitHub Actions envelope)
+        - CLI / exec / gh integration
+        - Ratatui TUI (ui/)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: logcut version & OS
+      placeholder: "e.g. logcut 0.1.0, Linux x86_64"
+    validations:
+      required: true
+  - type: textarea
+    id: log_sample
+    attributes:
+      label: Minimal Redacted Log Snippet
+      description: Please remove secrets/tokens before pasting!
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: actual_vs_expected
+    attributes:
+      label: Expected vs Actual Output
+      description: Include the command you ran (e.g. `logcut sample.log --json`) and what root cause should have won.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-flight Checks
+      options:
+        - label: I redacted all secrets, keys, and private hostnames from the snippet.
+          required: true
+        - label: I verified `logcut rules validate` passes if using custom rules.
+          required: false

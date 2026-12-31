@@ -1,0 +1,7 @@
+make[1]: Entering directory '/src/engine'
+src/codec.c:114:12: error: unknown type name 'z_stream'
+  114 |     z_stream strm;
+      |            ^~~~~~~~
+src/codec.c:115:5: warning: implicit declaration of function 'inflateInit'
+make[1]: *** [Makefile:42: codec.o] Error 1
+make[1]: Leaving directory '/src/engine'

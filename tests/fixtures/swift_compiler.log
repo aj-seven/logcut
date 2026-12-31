@@ -1,0 +1,6 @@
+Building for debugging...
+[1/4] Compiling App main.swift
+Sources/App/Router.swift:42:17: error: cannot find 'session' in scope
+  |
+  ^
+error: fatalError

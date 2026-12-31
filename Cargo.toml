@@ -1,0 +1,32 @@
+[package]
+name = "logcut"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Filter noisy build, test, and CI logs down to the actual error, with offline lookup tables and a terminal UI."
+license = "MIT"
+repository = "https://github.com/aj-seven/logcut"
+homepage = "https://github.com/aj-seven/logcut"
+readme = "README.md"
+keywords = ["cli", "tui", "logs", "ci", "debugging"]
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.5", features = ["derive", "env"] }
+crossterm = "0.29"
+ratatui = "0.30"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+
+[build-dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

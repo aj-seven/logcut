@@ -1,0 +1,5 @@
+Fetching gem metadata from https://rubygems.org/
+Using rails 7.2.1
+app/models/invoice.rb:31:in `total': NoMethodError: undefined method `price' for nil:NilClass
+  from app/controllers/invoices_controller.rb:12:in `show'
+rake aborted!

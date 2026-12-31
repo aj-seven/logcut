@@ -1,0 +1,4 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+src/Services/OrderService.cs(55,13): error CS0103: The name 'taxRate' does not exist in the current context
+Build FAILED.

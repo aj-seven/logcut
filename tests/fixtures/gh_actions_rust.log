@@ -1,0 +1,26 @@
+2026-12-26T05:10:00.1120000Z ##[group]Run actions/checkout@v4
+2026-12-26T05:10:01.2010000Z Syncing repository: acme/payments
+2026-12-26T05:10:01.8890000Z ##[endgroup]
+2026-12-26T05:10:02.0010000Z ##[group]Run cargo test --workspace
+2026-12-26T05:10:02.0050000Z ##[command]/usr/bin/cargo test --workspace
+2026-12-26T05:10:05.1230000Z    Compiling payments v0.1.0 (/runner/work/payments)
+2026-12-26T05:10:09.4000000Z     Finished `test` profile [unoptimized + debuginfo] target(s) in 4.2s
+2026-12-26T05:10:09.4100000Z      Running unittests src/lib.rs (target/debug/deps/payments-abc123)
+2026-12-26T05:10:09.5000000Z test ledger::tests::balance_starts_zero ... ok
+2026-12-26T05:10:09.5200000Z test ledger::tests::rejects_negative_charge ... FAILED
+2026-12-26T05:10:09.5210000Z failures:
+2026-12-26T05:10:09.5220000Z 
+2026-12-26T05:10:09.5230000Z ---- ledger::tests::rejects_negative_charge stdout ----
+2026-12-26T05:10:09.5240000Z thread 'ledger::tests::rejects_negative_charge' panicked at src/ledger.rs:84:9:
+2026-12-26T05:10:09.5250000Z assertion `left == right` failed
+2026-12-26T05:10:09.5260000Z   left: Err(InvalidAmount)
+2026-12-26T05:10:09.5270000Z  right: Ok(())
+2026-12-26T05:10:09.5280000Z stack backtrace:
+2026-12-26T05:10:09.5290000Z    0: std::panicking::begin_unwind
+2026-12-26T05:10:09.5300000Z      at /rustc/abc123/library/std/src/panicking.rs:640:5
+2026-12-26T05:10:09.5310000Z    1: ledger::tests::rejects_negative_charge
+2026-12-26T05:10:09.5320000Z      at src/ledger.rs:84:9
+2026-12-26T05:10:09.5350000Z test result: FAILED. 1 passed; 1 failed; 0 ignored
+2026-12-26T05:10:09.5400000Z error: test failed, to rerun pass `--lib`
+2026-12-26T05:10:09.5450000Z ##[error]Process completed with exit code 101
+2026-12-26T05:10:09.5460000Z ##[endgroup]

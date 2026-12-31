@@ -1,0 +1,41 @@
+name: New Language / Framework Rule Pack
+description: Request or propose structural rules or a permissively licensed catalog for a language/framework.
+title: "[rule]: "
+labels: ["rules", "enhancement"]
+body:
+  - type: input
+    id: ecosystem
+    attributes:
+      label: Language / Web Framework / Tool
+      placeholder: "e.g. Astro, SolidJS, Prisma, Terraform, Scala, Haskell"
+    validations:
+      required: true
+  - type: dropdown
+    id: contribution_type
+    attributes:
+      label: What should be added?
+      options:
+        - Structural grammar pack in rules/rules.toml
+        - Permissively licensed upstream catalog in rules/catalog/<lang>.toml
+        - Both grammar pack and catalog
+    validations:
+      required: true
+  - type: input
+    id: upstream_source
+    attributes:
+      label: Official Upstream Source & License (if adding a catalog)
+      description: Only permissive licenses (MIT, Apache-2.0, BSD, PostgreSQL, Public Domain) are accepted. No GPL/LGPL/SSPL verbatim text.
+      placeholder: "https://github.com/org/repo/blob/main/... (MIT)"
+  - type: textarea
+    id: sample_output
+    attributes:
+      label: Representative Failing Log Sample (Redacted)
+      description: Include realistic noise, the real root error, stack frames, and any wrapper/cascade banner.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: repro_template
+    attributes:
+      label: Typical Local Reproduction Command
+      placeholder: "e.g. mix test {file}:{line}"

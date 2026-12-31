@@ -1,0 +1,5 @@
+Compiling 12 files (.ex)
+** (MatchError) no match of right hand side value: {:error, :enoent}
+    (my_app 0.1.0) lib/my_app/importer.ex:19: MyApp.Importer.load/1
+    (mix 1.17.2) lib/mix/tasks/run.ex:146: Mix.Tasks.Run.run/5
+EXIT STATUS 1

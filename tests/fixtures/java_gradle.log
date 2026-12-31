@@ -1,0 +1,15 @@
+> Task :compileJava UP-TO-DATE
+> Task :test FAILED
+java.lang.RuntimeException: Failed to initialize billing context
+	at com.acme.app.Bootstrap.init(Bootstrap.java:42)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:107)
+Caused by: java.lang.IllegalStateException: Database pool unavailable
+	at com.acme.db.Pool.open(Pool.java:88)
+	at com.acme.app.Bootstrap.init(Bootstrap.java:39)
+	... 4 more
+Caused by: java.lang.NullPointerException: missing jdbcUrl configuration
+	at com.acme.db.Config.getJdbcUrl(Config.java:19)
+	at com.acme.db.Pool.open(Pool.java:74)
+	... 6 more
+FAILURE: Build failed with an exception.
+BUILD FAILED in 3s

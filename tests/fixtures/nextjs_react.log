@@ -1,0 +1,9 @@
+> web@0.1.0 build
+> next build
+
+   Creating an optimized production build ...
+Hydration failed because the initial UI does not match what was rendered on the server.
+  at PricingCard (app/pricing/page.tsx:18:7)
+  https://nextjs.org/docs/messages/react-hydration-error
+npm ERR! code ELIFECYCLE
+npm ERR! command failed

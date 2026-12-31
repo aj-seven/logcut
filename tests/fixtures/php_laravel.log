@@ -1,0 +1,4 @@
+PHP Fatal error:  Uncaught Error: Call to undefined method App\Http\Controllers\OrderController::charge() in /app/app/Http/Controllers/OrderController.php on line 44
+Stack trace:
+#0 /app/vendor/laravel/framework/src/Illuminate/Routing/Controller.php(54): App\Http\Controllers\OrderController->store()
+Script php artisan test handling the test event returned with error code 255

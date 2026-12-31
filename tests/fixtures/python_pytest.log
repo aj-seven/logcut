@@ -1,0 +1,23 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.5, pytest-8.3.2
+rootdir: /app
+collected 14 items
+
+tests/test_billing.py::test_invoice_total PASSED                         [ 50%]
+tests/test_billing.py::test_refund_math FAILED                           [100%]
+
+=================================== FAILURES ===================================
+_______________________________ test_refund_math _______________________________
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/unittest/case.py", line 58, in _callTestMethod
+    method()
+  File "/app/tests/test_billing.py", line 41, in test_refund_math
+    assert apply_refund(100, 150) == 0
+  File "/app/app/billing.py", line 22, in apply_refund
+    raise ValueError("refund exceeds balance")
+  File "/app/.venv/lib/python3.12/site-packages/pydantic/main.py", line 19, in validate
+    return _orig_validate(value)
+ValueError: refund exceeds balance
+=========================== short test summary info ============================
+FAILED tests/test_billing.py::test_refund_math - ValueError: refund exceeds balance
+========================= 1 failed, 13 passed in 0.42s =========================

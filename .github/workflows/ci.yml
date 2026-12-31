@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: fmt, clippy, rules, tests, release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Strict Clippy lints
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Validate rules & print catalog stats
+        run: |
+          cargo run -- rules validate
+          cargo run -- rules stats
+
+      - name: Run unit & integration tests (incl. headless Ratatui TUI)
+        run: cargo test --locked
+
+      - name: Verify release binary builds
+        run: cargo build --release --locked

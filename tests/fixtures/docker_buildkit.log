@@ -1,0 +1,13 @@
+#5 [internal] load build context
+#5 transferring context: 1.24MB done
+#5 DONE 0.1s
+#6 [stage-1 2/4] RUN apt-get install -y libpq-dev
+#6 0.421 Reading package lists...
+#6 0.512 Building dependency tree...
+#6 0.620 E: Unable to locate package libpq-dev
+#6 ERROR: process "/bin/sh -c apt-get install -y libpq-dev" did not complete successfully: exit code: 100
+------
+ > [stage-1 2/4] RUN apt-get install -y libpq-dev:
+0.620 E: Unable to locate package libpq-dev
+------
+ERROR: failed to solve: process "/bin/sh -c apt-get install -y libpq-dev" did not complete successfully: exit code: 100

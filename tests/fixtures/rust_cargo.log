@@ -1,0 +1,35 @@
+   Compiling serde v1.0.219
+   Compiling regex v1.11.1
+   Compiling my-app v0.4.2 (/workspace/my-app)
+warning: unused variable: `tmp`
+ --> src/helpers.rs:12:9
+  |
+12 |     let tmp = 42;
+  |         ^^^ help: if this is intentional, prefix it with an underscore: `_tmp`
+
+error[E0382]: borrow of moved value: `config`
+  --> src/server.rs:48:15
+   |
+42 |     let config = load_config();
+   |         ------ move out of `config` here
+...
+46 |     spawn_worker(config);
+   |                  ------ value moved here
+48 |     println!("{:?}", config);
+   |                      ^^^^^^ value borrowed here after move
+   |
+   = note: move occurs because `config` has type `AppConfig`, which does not implement `Copy`
+   = help: consider borrowing with `&config`
+
+error[E0382]: borrow of moved value: `config`
+  --> src/server.rs:91:19
+   |
+42 |     let config = load_config();
+   |         ------ move out of `config` here
+...
+46 |     spawn_worker(config);
+   |                  ------ value moved here
+91 |     println!("{:?}", config);
+   |                      ^^^^^^ value borrowed here after move
+
+error: could not compile `my-app` (lib) due to 2 previous errors; 1 warning emitted

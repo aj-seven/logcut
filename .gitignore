@@ -1,0 +1,20 @@
+# Build output
+/target/
+
+# Exported reports from TUI (`e` key)
+logcut-report.md
+
+# Local log dumps (keep test fixtures tracked)
+*.log
+!tests/fixtures/*.log
+
+# Python cache (for scripts/build_catalog.py)
+__pycache__/
+*.py[cod]
+
+# Editor / OS files
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/

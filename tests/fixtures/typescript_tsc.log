@@ -1,0 +1,9 @@
+> web-app@1.0.0 build
+> tsc --noEmit && vite build
+
+src/auth/session.ts(27,5): error TS2322: Type 'string | undefined' is not assignable to type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+src/api/client.ts(14,22): error TS2307: Cannot find module '@acme/shared' or its corresponding type declarations.
+npm ERR! code ELIFECYCLE
+npm ERR! command failed
+npm ERR! A complete log of this run can be found in /root/.npm/_logs/debug.log

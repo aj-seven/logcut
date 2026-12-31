@@ -1,0 +1,6 @@
+# Default maintainers for logcut architecture and single-source rules
+* @aj-seven
+/rules/rules.toml @aj-seven
+/rules/catalog/ @aj-seven
+/rules/SOURCES.md @aj-seven
+/.github/ @aj-seven

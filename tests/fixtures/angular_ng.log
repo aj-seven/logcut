@@ -1,0 +1,3 @@
+ERROR RuntimeError: NG0200: Circular dependency in DI detected for AuthService. Find more at https://angular.dev/errors/NG0200
+  at throwCyclicDependencyError (node_modules/@angular/core/fesm2022/core.mjs:100:11)
+  at AuthService (src/app/auth.service.ts:14:5)

@@ -1,0 +1,1266 @@
+# logcut — Single-Source Declarative Rule Engine
+#
+# Every ecosystem format, detection signature, noise filter, cascade marker,
+# multi-line diagnostic parser, stack-frame classifier, causal-chain rule,
+# failing-test extractor, repro command template, and actionable hint lives here.
+#
+# Validate edits with:  logcut rules validate --rules path/to/rules.toml
+# Inspect active rules: logcut rules list
+# Export default rules: logcut rules dump > rules.toml
+
+schema_version = 1
+
+[global]
+noise_patterns = [
+  '^\s*$',
+  '^[=\-*_.]{4,}$',
+  '^\s*\|?\s*[▏▎▍▌▋▊▉█░▒▓=>#.\- ]{6,}\s*\d*%?\s*$',
+  '^\s*Downloading\s+\S+',
+  '^\s*Downloaded\s+\S+',
+  '^\s*Unpacking\s+\S+',
+  '^\s*Fetching\s+\S+',
+  '^\s*Installing\s+\S+',
+  '^\s*Progress:\s+resolved\s+\d+',
+  '^\s*Get:\d+\s+https?://',
+  '^\s*Hit:\d+\s+https?://',
+  '^\s*Reading package lists\.\.\.',
+  '^\s*Building dependency tree\.\.\.',
+  '^\s*Reading state information\.\.\.',
+  '^\s*Already up to date\.',
+  '^\s*Using cached\s+\S+',
+  '^\s*Requirement already satisfied:',
+  '^\s*\(node:\d+\)\s+ExperimentalWarning:',
+]
+
+cascade_patterns = [
+  { pattern = '(?i)^error:\s*command failed with exit code\s+\d+', reason = "Wrapper shell reported failure from an earlier command" },
+  { pattern = '(?i)^process completed with exit code\s+\d+', reason = "CI runner wrapper exited because a step command failed" },
+  { pattern = '(?i)^ELIFECYCLE\b', reason = "Package manager lifecycle wrapper exited after script failure" },
+  { pattern = '(?i)^npm\s+(?:ERR!|error)\s+code\s+ELIFECYCLE', reason = "npm exited after a child script failed" },
+  { pattern = '(?i)^npm\s+(?:ERR!|error)\s+command failed', reason = "npm reported child process failure" },
+  { pattern = '(?i)^exit status\s+[1-9]\d*', reason = "Parent process observed a non-zero exit status" },
+  { pattern = '(?i)^failed to solve:', reason = "BuildKit top-level summary caused by a failing build step" },
+  { pattern = '(?i)^make(?:\[\d+\])?:\s+\*\*\*\s+.*Error\s+\d+', reason = "make aborted after a recipe command failed" },
+  { pattern = '(?i)^BUILD FAILED\b', reason = "Build tool final failure banner" },
+  { pattern = '(?i)^test result:\s*FAILED\.', reason = "Test runner summary line caused by earlier failing tests" },
+  { pattern = '(?i)^error:\s*test failed,\s*to rerun pass', reason = "Cargo test summary line" },
+  { pattern = '(?i)^=+\s*short test summary info\s*=+', reason = "pytest recap section header" },
+  { pattern = '(?i)^=+\s*\d+\s+failed\b.*=+', reason = "pytest final recap banner" },
+]
+
+# Cross-ecosystem deterministic hints (evaluated if a format-specific hint does not match)
+[[global.hints]]
+id = "port_in_use"
+category = "network"
+pattern = '(?i)(EADDRINUSE|address already in use)'
+summary = "Another running process already owns this TCP port."
+fix = "Stop the existing listener (`lsof -i :<port>` or `ss -tulpn`) or configure a different port."
+
+[[global.hints]]
+id = "oom_killed"
+category = "memory"
+pattern = '(?i)(exit code[: ]+137|killed\s*$|out of memory|oom[- ]?kill|JavaScript heap out of memory|Cannot allocate memory)'
+summary = "The process ran out of memory or was killed by the OOM killer (SIGKILL / 137)."
+fix = "Increase container/CI memory or Node heap (`NODE_OPTIONS=--max-old-space-size=4096`), or reduce parallel jobs."
+
+[[global.hints]]
+id = "permission_denied"
+category = "permissions"
+pattern = '(?i)(EACCES|permission denied|operation not permitted)'
+summary = "Insufficient filesystem, socket, or execution permissions."
+fix = "Check file ownership/mode (`ls -la`), executable bit (`chmod +x`), or container user permissions."
+
+[[global.hints]]
+id = "file_not_found"
+category = "filesystem"
+pattern = '(?i)(ENOENT|no such file or directory)'
+summary = "A required file, binary, or working directory does not exist."
+fix = "Verify the path relative to the working directory and ensure generated artifacts or binaries are installed."
+
+[[global.hints]]
+id = "network_timeout"
+category = "network"
+pattern = '(?i)(ETIMEDOUT|ECONNREFUSED|ECONNRESET|temporary failure in name resolution|could not resolve host|connection refused|deadline exceeded)'
+summary = "Network connection failed, timed out, or DNS could not resolve the host."
+fix = "Check service health/port bindings, proxy/firewall settings, DNS resolution, or retry after transient outage."
+
+[[global.hints]]
+id = "disk_full"
+category = "filesystem"
+pattern = '(?i)(ENOSPC|no space left on device)'
+summary = "The disk or temporary volume ran out of space."
+fix = "Clear build caches, unused Docker layers (`docker system prune`), or old artifacts."
+
+[[global.hints]]
+id = "tls_cert"
+category = "security"
+pattern = '(?i)(UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT|certificate verify failed|x509: certificate|SSL_ERROR)'
+summary = "TLS certificate validation failed."
+fix = "Verify system CA certificates, corporate proxy root CA (`NODE_EXTRA_CA_CERTS` / `SSL_CERT_FILE`), and system clock."
+
+[[global.hints]]
+id = "auth_failure"
+category = "auth"
+pattern = '(?i)(\b401\s+Unauthorized\b|\b403\s+Forbidden\b|invalid credentials|authentication failed|bad credentials|not authorized)'
+summary = "Authentication or authorization was rejected by the remote service or registry."
+fix = "Verify token expiration, scopes/permissions, and required environment variables or registry login."
+
+[[global.hints]]
+id = "sigsegv"
+category = "crash"
+pattern = '(?i)(segmentation fault|SIGSEGV|core dumped|exit code[: ]+139)'
+summary = "Process crashed with a segmentation fault (invalid memory access)."
+fix = "Check native extensions/FFI bindings, compiler flags, or reproduce under a debugger (`gdb`/`lldb`/AddressSanitizer)."
+
+# =============================================================================
+# OUTER ENVELOPE: GitHub Actions (detected alongside inner toolchain format!)
+# =============================================================================
+[[formats]]
+id = "github_actions"
+display_name = "GitHub Actions"
+aliases = ["gh", "gha", "actions"]
+envelope = true
+priority = 200
+detect = [
+  { pattern = '^##\[(group|endgroup|command|error|warning|notice|section)\]', weight = 10 },
+  { pattern = '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z\s', weight = 6 },
+  { pattern = '^##\[error\]Process completed with exit code \d+', weight = 12 },
+]
+noise = [
+  '^##\[group\]',
+  '^##\[endgroup\]',
+  '^Post job cleanup\.',
+  '^Cleaning up orphan processes',
+  '^Evaluating environment',
+  '^Complete job name:',
+]
+cascades = [
+  { pattern = '^##\[error\]Process completed with exit code \d+', reason = "GitHub Actions step wrapper exited with failure after an earlier error" },
+  { pattern = '^##\[error\]The operation was canceled\.', reason = "Step cancelled due to timeout or another failing matrix job" },
+]
+
+[[formats.rules]]
+id = "gha_annotation_error"
+kind = "ci"
+severity = "error"
+score = 62
+pattern = '^##\[error\](?:file=(?P<file>[^,]+),line=(?P<line>\d+)(?:,col=(?P<col>\d+))?[^:]*::)?(?P<message>.+)$'
+max_continuation = 4
+
+[[formats.rules]]
+id = "gha_annotation_warning"
+kind = "ci"
+severity = "warning"
+score = 22
+pattern = '^##\[warning\](?:file=(?P<file>[^,]+),line=(?P<line>\d+)(?:,col=(?P<col>\d+))?[^:]*::)?(?P<message>.+)$'
+max_continuation = 2
+
+[[formats.hints]]
+id = "gha_exit_137"
+category = "memory"
+pattern = 'exit code 137'
+summary = "GitHub Actions runner terminated the process with SIGKILL (commonly OOM)."
+fix = "Lower compiler/test parallelism (e.g., `CARGO_BUILD_JOBS=2` or `--workers=1`) or move to a larger runner."
+
+# =============================================================================
+# RUST / CARGO
+# =============================================================================
+[[formats]]
+id = "rust"
+display_name = "Rust / Cargo"
+aliases = ["cargo", "rustc", "rs"]
+priority = 110
+detect = [
+  { pattern = '^error\[E\d{4}\]:', weight = 14 },
+  { pattern = '^\s*-->\s+[^:\s]+\.rs:\d+:\d+', weight = 10 },
+  { pattern = "^thread '[^']+'.* panicked at", weight = 14 },
+  { pattern = '^error: could not compile `[^`]+`', weight = 12 },
+  { pattern = '^test result:\s*(?:ok|FAILED)\.\s+\d+ passed;\s+\d+ failed', weight = 12 },
+  { pattern = '^\s*Compiling\s+[a-zA-Z0-9_\-]+\s+v\d+\.\d+', weight = 8 },
+  { pattern = '^warning\[', weight = 4 },
+]
+noise = [
+  '^\s*Compiling\s+\S+\s+v\d+',
+  '^\s*Checking\s+\S+\s+v\d+',
+  '^\s*Blocking waiting for file lock',
+  '^\s*Finished\s+`',
+  '^\s*Running\s+`',
+  '^\s*Running unittests\b',
+  '^\s*Running tests/',
+  '^\s*Doc-tests\b',
+  '^test\s+\S+\s+\.\.\.\s+ok$',
+  '^test\s+\S+\s+\.\.\.\s+ignored$',
+]
+cascades = [
+  { pattern = '^error: could not compile `[^`]+`', reason = "Cargo crate summary caused by compiler diagnostics above" },
+  { pattern = '^error: aborting due to \d+ previous error', reason = "rustc summary after reporting diagnostics" },
+  { pattern = '^error: test failed, to rerun pass', reason = "Cargo test runner summary" },
+  { pattern = "^error: process didn't exit successfully:", reason = "Cargo observed failing child binary/test runner" },
+  { pattern = '^test result:\s*FAILED\.', reason = "Test suite summary banner" },
+  { pattern = '^failures:\s*$', reason = "Cargo test failure list header" },
+]
+
+[[formats.rules]]
+id = "rust_panic"
+kind = "panic"
+severity = "fatal"
+score = 108
+pattern = "^thread '(?P<test>[^']+)'(?:\\s*\\(\\d+\\))?\\s+panicked at\\s+(?P<file>[^:\\s]+):(?P<line>\\d+):(?P<col>\\d+):?$"
+continuation_patterns = ['^\s*$', '^\s+(?:left|right|at):?\s', '^\s+\d+:', '^\S']
+note_pattern = '^(?:note|assertion):\s*(?P<note>.+)$'
+max_continuation = 24
+
+[[formats.rules]]
+id = "rust_panic_legacy"
+kind = "panic"
+severity = "fatal"
+score = 106
+pattern = "^thread '(?P<test>[^']+)'\\s+panicked at\\s+'(?P<message>[^']+)',\\s*(?P<file>[^:\\s]+):(?P<line>\\d+):(?P<col>\\d+)$"
+continuation_patterns = ['^stack backtrace:', '^\s+\d+:', '^\s+at\s+']
+max_continuation = 18
+
+[[formats.rules]]
+id = "rustc_error_code"
+kind = "compile"
+severity = "error"
+score = 100
+pattern = '^error\[(?P<code>E\d{4})\]:\s*(?P<message>.+)$'
+location_pattern = '^\s*-->\s+(?P<file>[^:\s]+):(?P<line>\d+):(?P<col>\d+)'
+continuation_patterns = ['^\s*-->', '^\s*\|', '^\s*\d+\s*\|', '^\s*=\s*(?:note|help):', '^\s*note:', '^\s*help:', '^\s*\.\.\.']
+note_pattern = '^\s*(?:=\s*)?(?:note|help):\s*(?P<note>.+)$'
+max_continuation = 22
+
+[[formats.rules]]
+id = "rust_linker_error"
+kind = "linker"
+severity = "error"
+score = 94
+pattern = '^error:\s*linking with `[^`]+` failed:.*$'
+continuation_patterns = ['^\s*=\s*note:', '^\s*undefined reference', '^\s*ld:', '^\s*cannot find -l']
+note_pattern = '^\s*=\s*note:\s*(?P<note>.+)$'
+max_continuation = 14
+
+[[formats.rules]]
+id = "rustc_plain_error"
+kind = "compile"
+severity = "error"
+score = 86
+pattern = '^error:\s*(?P<message>.+)$'
+exclude_pattern = "^error:\\s*(?:could not compile|aborting due to|test failed|process didn't exit|recipe for)"
+location_pattern = '^\s*-->\s+(?P<file>[^:\s]+):(?P<line>\d+):(?P<col>\d+)'
+continuation_patterns = ['^\s*-->', '^\s*\|', '^\s*\d+\s*\|', '^\s*=\s*(?:note|help):', '^\s*help:', '^\s*note:']
+note_pattern = '^\s*(?:=\s*)?(?:note|help):\s*(?P<note>.+)$'
+max_continuation = 16
+
+[[formats.rules]]
+id = "rust_test_failed"
+kind = "test"
+severity = "error"
+score = 82
+pattern = '^test\s+(?P<test>\S+)\s+\.\.\.\s+FAILED$'
+max_continuation = 1
+
+[[formats.rules]]
+id = "rustc_warning"
+kind = "lint"
+severity = "warning"
+score = 26
+pattern = '^warning(?:\[(?P<code>[^\]]+)\])?:\s*(?P<message>.+)$'
+exclude_pattern = '^warning:\s*(?:generated \d+ warning|\d+ warning|`[^`]+` \(.*\) generated \d+ warning)'
+location_pattern = '^\s*-->\s+(?P<file>[^:\s]+):(?P<line>\d+):(?P<col>\d+)'
+continuation_patterns = ['^\s*-->', '^\s*\|', '^\s*\d+\s*\|', '^\s*=\s*(?:note|help):']
+note_pattern = '^\s*(?:=\s*)?(?:note|help):\s*(?P<note>.+)$'
+max_continuation = 10
+
+[formats.stack]
+header_pattern = '^stack backtrace:'
+frame_pattern = '^\s*at\s+(?P<file>[^:\s]+):(?P<line>\d+)(?::(?P<col>\d+))?'
+fn_pattern = '^\s*\d+:\s+(?P<fn>.+)$'
+external_patterns = ['^/rustc/', '\.cargo/registry/', 'std::', 'core::', 'alloc::', 'test::']
+innermost_is_root = false
+
+[[formats.tests]]
+pattern = '^test\s+(?P<test>\S+)\s+\.\.\.\s+FAILED$'
+repro_template = "cargo test --exact {test} -- --nocapture"
+
+[[formats.repro_hints]]
+pattern = 'could not compile `(?P<pkg>[^`]+)`'
+template = "cargo check -p {pkg}"
+
+[[formats.hints]]
+id = "rust_e0382"
+category = "borrow_checker"
+code = "E0382"
+summary = "A value was used after ownership moved elsewhere."
+fix = "Pass a reference (`&val`), reorder usage before the move, or clone the value if it implements `Clone`."
+
+[[formats.hints]]
+id = "rust_e0308"
+category = "type_mismatch"
+code = "E0308"
+summary = "Expression type does not match the expected type."
+fix = "Inspect the `expected` / `found` types in the note and convert explicitly (e.g., `.as_str()`, `Into::into`, `?`, or return type)."
+
+[[formats.hints]]
+id = "rust_e0432"
+category = "missing_import"
+code = "E0432"
+summary = "Unresolved import or missing crate/module path."
+fix = "Check spelling/module visibility (`pub`), Cargo features, or add the crate to `Cargo.toml`."
+
+[[formats.hints]]
+id = "rust_e0433"
+category = "missing_import"
+code = "E0433"
+summary = "Failed to resolve crate or module in path."
+fix = "Add the dependency to `Cargo.toml`, bring the module into scope with `use`, or fix the path prefix."
+
+[[formats.hints]]
+id = "rust_e0499_e0502"
+category = "borrow_checker"
+code = "E0499|E0502"
+summary = "Conflicting mutable and/or immutable borrows overlap in scope."
+fix = "Shorten the first borrow scope, bind intermediate values before mutating, or split struct borrows into fields."
+
+[[formats.hints]]
+id = "rust_e0597"
+category = "lifetime"
+code = "E0597"
+summary = "Borrowed value does not live long enough."
+fix = "Return an owned type (`String`/`Vec`) or hoist the owner into an outer scope that outlives the borrow."
+
+[[formats.hints]]
+id = "rust_e0277"
+category = "trait_bound"
+code = "E0277"
+summary = "A required trait bound is not implemented for this type."
+fix = "Derive or implement the missing trait, wrap in an adapter, or check version mismatches between duplicate crates."
+
+[[formats.hints]]
+id = "rust_e0599"
+category = "missing_method"
+code = "E0599"
+summary = "Method or associated item does not exist on this type (or its trait isn't in scope)."
+fix = "Import the defining trait with `use`, enable the crate feature exposing the method, or check receiver type."
+
+[[formats.hints]]
+id = "rust_linker"
+category = "linker"
+pattern = 'linking with `[^`]+` failed|undefined reference|cannot find -l'
+summary = "System linker failed to resolve a native C/system library."
+fix = "Install the corresponding system `-dev` / `-devel` library (e.g., `pkg-config`, `libssl-dev`) or check `build.rs` link paths."
+
+# =============================================================================
+# TYPESCRIPT / JAVASCRIPT / NODE / VITEST / JEST / VITE
+# =============================================================================
+[[formats]]
+id = "typescript"
+display_name = "TypeScript / JS / Node"
+aliases = ["ts", "js", "node", "npm", "pnpm", "vite", "vitest", "jest"]
+priority = 105
+detect = [
+  { pattern = 'error TS\d{4}:', weight = 14 },
+  { pattern = '\b(?:TypeError|ReferenceError|SyntaxError|RangeError|URIError):', weight = 10 },
+  { pattern = '^\s*at\s+(?:async\s+)?(?:\S+\s+)?\([^)]+\.(?:[cm]?[jt]sx?|mjs|cjs):\d+:\d+\)', weight = 9 },
+  { pattern = '^FAIL\s+\S+\.(?:test|spec)\.[cm]?[jt]sx?', weight = 12 },
+  { pattern = '^\s*AssertionError:\s*expected\b', weight = 10 },
+  { pattern = '^npm\s+(?:ERR!|error)\b', weight = 9 },
+  { pattern = 'ERR_PNPM_|ERR_MODULE_NOT_FOUND', weight = 12 },
+  { pattern = '\[vite\]|\[esbuild\]|RollupError', weight = 10 },
+]
+noise = [
+  '^>\s+\S+@\d+\.\d+',
+  '^added\s+\d+\s+packages',
+  '^audited\s+\d+\s+packages',
+  '^\s*✓\s+',
+  '^\s*PASS\s+',
+  '^\s*RUN\s+v\d+',
+  '^vite v\d+\.\d+.*building',
+  '^transforming\s+\(\d+\)',
+  '^\s*Test Files\s+\d+',
+]
+cascades = [
+  { pattern = '^npm\s+(?:ERR!|error)\s+(?:code ELIFECYCLE|A complete log|Exit handler)', reason = "npm wrapper footer after script failure" },
+  { pattern = '^ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL', reason = "pnpm exited after the first failing workspace package" },
+  { pattern = '^ERROR:\s*"[^"]+"\s+exited with\s+\d+', reason = "Task runner reported child script exit" },
+]
+
+[[formats.rules]]
+id = "ts_compiler_error"
+kind = "compile"
+severity = "error"
+score = 102
+pattern = '^(?P<file>[^\s(]+)(?:\((?P<line>\d+),(?P<col>\d+)\)|:(?P<line2>\d+):(?P<col2>\d+))\s*[-:]?\s*error\s+(?P<code>TS\d{4}):\s*(?P<message>.+)$'
+continuation_patterns = ['^\s{2,}']
+max_continuation = 8
+
+[[formats.rules]]
+id = "node_error_with_code"
+kind = "runtime"
+severity = "error"
+score = 100
+pattern = '^(?P<code>ERR_[A-Z0-9_]+|SyntaxError|TypeError|ReferenceError|RangeError|Error):\s*(?P<message>.+)$'
+continuation_patterns = ['^\s+at\s+', '^\s+code:', '^\s+\^', '^\s*Expected:', '^\s*Received:']
+max_continuation = 18
+
+[[formats.rules]]
+id = "vitest_jest_fail_header"
+kind = "test"
+severity = "error"
+score = 92
+pattern = '^(?:FAIL|❯)\s+(?P<file>\S+\.(?:test|spec)\.[cm]?[jt]sx?)(?:\s*>\s*(?P<test>.+))?$'
+continuation_patterns = ['^\s*[×✕●]', '^\s*(?:Expected|Received|AssertionError|Error|diff):', '^\s*[-+]\s', '^\s*❯\s+', '^\s*at\s+']
+max_continuation = 18
+
+[[formats.rules]]
+id = "js_assertion_error"
+kind = "test"
+severity = "error"
+score = 98
+pattern = '^(?:AssertionError|TestingLibraryElementError):\s*(?P<message>.+)$'
+continuation_patterns = ['^\s*(?:Expected|Received|Difference|-|\+)', '^\s*❯\s+', '^\s*at\s+']
+max_continuation = 16
+
+[[formats.rules]]
+id = "vite_esbuild_error"
+kind = "build"
+severity = "error"
+score = 98
+pattern = '^(?:✘\s*\[ERROR\]|error during build:|\[vite\].*error:?|RollupError:)\s*(?P<message>.*)$'
+location_pattern = '(?P<file>[^\s:()]+\.[cm]?[jt]sx?):(?P<line>\d+):(?P<col>\d+)'
+continuation_patterns = ['^\s+at\s+', '^\s*file:', '^\s*\d+\s*\|', '^\s*\^', '^\s+plugin:']
+max_continuation = 16
+
+[[formats.rules]]
+id = "eslint_error"
+kind = "lint"
+severity = "error"
+score = 72
+pattern = '^\s*(?P<line>\d+):(?P<col>\d+)\s+(?P<severity>error|warning)\s+(?P<message>.+?)\s{2,}(?P<code>[@a-zA-Z0-9_\-/]+)$'
+max_continuation = 1
+
+[[formats.rules]]
+id = "npm_err"
+kind = "dependency"
+severity = "error"
+score = 78
+pattern = '^npm\s+(?:ERR!|error)\s+(?P<message>.+)$'
+exclude_pattern = '^npm\s+(?:ERR!|error)\s+(?:code ELIFECYCLE|A complete log|Exit handler|command failed)'
+max_continuation = 4
+
+[[formats.rules]]
+id = "angular_ng_error"
+kind = "framework"
+severity = "error"
+score = 101
+pattern = '(?P<code>NG0?\d{3,4}):\s*(?P<message>.+)$'
+continuation_patterns = ['^\s+at\s+', '^\s+https://']
+max_continuation = 10
+
+[[formats.rules]]
+id = "web_framework_error"
+kind = "framework"
+severity = "error"
+score = 99
+pattern = '^(?P<message>(?:⨯|\[nuxt\]\s*\[error\]|\[vite-plugin-svelte\]|SvelteKitError:|Unhandled Runtime Error|Hydration failed|Invalid hook call).*)$'
+continuation_patterns = ['^\s+at\s+', '^\s*digest:', '^\s*https?://', '^\s*\d+\s*\|']
+max_continuation = 12
+
+[[formats.rules]]
+id = "vue_framework_warn"
+kind = "framework"
+severity = "warning"
+score = 40
+pattern = '^\[Vue warn\]:\s*(?P<message>.+)$'
+max_continuation = 6
+
+[formats.stack]
+header_pattern = '^(?:SyntaxError|TypeError|ReferenceError|RangeError|Error|AssertionError):'
+frame_pattern = '^\s*(?:at|❯)\s+(?:async\s+)?(?:(?P<fn>[^\s(]+)\s+\()?(?P<file>[^():\s]+):(?P<line>\d+):(?P<col>\d+)\)?'
+external_patterns = ['node_modules/', '^node:', '^internal/', 'vitest/dist', 'jest-runtime', 'jest-circus']
+innermost_is_root = false
+
+[[formats.tests]]
+pattern = '^FAIL\s+(?P<file>\S+\.(?:test|spec)\.[cm]?[jt]sx?)'
+repro_template = "npx vitest run {file}"
+
+[[formats.hints]]
+id = "ts_2307"
+category = "missing_import"
+code = "TS2307"
+summary = "TypeScript cannot resolve the imported module or its type declarations."
+fix = "Verify import path/alias in `tsconfig.json`, install the package, or add `@types/<pkg>`."
+
+[[formats.hints]]
+id = "ts_2322_2345"
+category = "type_mismatch"
+code = "TS2322|TS2345"
+summary = "Value or argument type is not assignable to the target TypeScript type."
+fix = "Narrow nullable/union types, update the parameter interface, or fix the mismatched property."
+
+[[formats.hints]]
+id = "ts_2339"
+category = "missing_property"
+code = "TS2339"
+summary = "Property does not exist on the inferred TypeScript type."
+fix = "Add a type guard/narrowing check or declare the property on the interface/type."
+
+[[formats.hints]]
+id = "ts_7006"
+category = "implicit_any"
+code = "TS7006"
+summary = "Parameter implicitly has an `any` type under strict TypeScript rules."
+fix = "Add an explicit parameter type annotation or type the callback signature."
+
+[[formats.hints]]
+id = "node_module_not_found"
+category = "missing_dependency"
+pattern = 'Cannot find module|ERR_MODULE_NOT_FOUND'
+summary = "Node failed to locate a module or ESM import specifier."
+fix = "Run install (`npm ci`/`pnpm i`), verify file extension for ESM imports, or check `exports` in `package.json`."
+
+[[formats.hints]]
+id = "react_hydration"
+category = "web_framework"
+pattern = 'Hydration failed|Text content does not match|Hydration node mismatch'
+summary = "Server-rendered HTML does not match the initial client render tree."
+fix = "Avoid non-deterministic values (`Date.now()`, `Math.random()`, `window`) during initial render; defer client-only logic into `useEffect` / `onMounted`."
+
+[[formats.hints]]
+id = "react_hooks"
+category = "web_framework"
+pattern = 'Invalid hook call|Rendered more hooks than during the previous render'
+summary = "React Hooks rules were violated (conditional hook call, non-component call, or duplicate React copies)."
+fix = "Call hooks only at the top level of function components and check for duplicate `react` packages in lockfile."
+
+[[formats.hints]]
+id = "nextjs_server_component"
+category = "nextjs"
+pattern = 'DYNAMIC_SERVER_USAGE|only works in a Client Component|NEXT_HTTP_ERROR_FALLBACK'
+summary = "Next.js App Router boundary violation between Server and Client Components."
+fix = "Add `'use client'` at the top of interactive components, or mark dynamic routes with `export const dynamic = 'force-dynamic'`."
+
+# =============================================================================
+# PYTHON / PYTEST / MYPY / RUFF
+# =============================================================================
+[[formats]]
+id = "python"
+display_name = "Python / pytest"
+aliases = ["py", "pytest", "pip", "uv", "mypy", "ruff"]
+priority = 104
+detect = [
+  { pattern = '^Traceback \(most recent call last\):', weight = 14 },
+  { pattern = '^\s*File "[^"]+\.py", line \d+', weight = 10 },
+  { pattern = '^=+\s*(?:FAILURES|ERRORS|test session starts)\s*=+', weight = 14 },
+  { pattern = '^FAILED\s+\S+\.py::\S+', weight = 12 },
+  { pattern = '^(?:ModuleNotFoundError|ImportError|AttributeError|KeyError|ValueError|TypeError|AssertionError|IndentationError|NameError):', weight = 9 },
+  { pattern = '^[^\s:]+\.py:\d+(?::\d+)?:\s*(?:error|warning):', weight = 9 },
+  { pattern = '^[^\s:]+\.py:\d+(?::\d+)?:\s*[A-Z]{1,5}\d{3,4}\s+', weight = 10 },
+]
+noise = [
+  '^platform\s+',
+  '^rootdir:',
+  '^plugins:',
+  '^collected\s+\d+\s+items',
+  '^cachedir:',
+  '^configfile:',
+  '^PASSED\s+',
+  '^collecting\s+\.\.\.',
+  '^\s*\.+\s*\[\s*\d+%\]$',
+]
+cascades = [
+  { pattern = '^=+\s*short test summary info\s*=+', reason = "pytest summary header" },
+  { pattern = '^=+\s*\d+\s+failed\b', reason = "pytest overall exit banner" },
+  { pattern = '^ERROR:\s*found no collectors', reason = "pytest aborted collection" },
+]
+
+[[formats.rules]]
+id = "python_traceback"
+kind = "runtime"
+severity = "error"
+score = 105
+pattern = '^Traceback \(most recent call last\):$'
+end_pattern = '^(?:E\s+)?(?P<code>[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Exit|Interrupt|Failure))(?::\s*(?P<message>.+))?$'
+continuation_patterns = [
+  '^\s*File\s+"',
+  '^\s{4,}\S',
+  '^\s*\^+',
+  '^E\s+',
+]
+max_continuation = 45
+
+[[formats.rules]]
+id = "pytest_failed_line"
+kind = "test"
+severity = "error"
+score = 88
+pattern = '^FAILED\s+(?P<test>(?P<file>[^\s:]+\.py)::\S+)(?:\s*-\s*(?P<message>.+))?$'
+max_continuation = 2
+
+[[formats.rules]]
+id = "python_exception_standalone"
+kind = "runtime"
+severity = "error"
+score = 96
+pattern = '^(?:E\s+)?(?P<code>[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Failure)):\s*(?P<message>.+)$'
+continuation_patterns = ['^E\s+']
+max_continuation = 10
+
+[[formats.rules]]
+id = "mypy_ruff_diag"
+kind = "lint"
+severity = "error"
+score = 82
+pattern = '^(?P<file>[^\s:]+\.py):(?P<line>\d+)(?::(?P<col>\d+))?:\s*(?:(?P<severity>error|warning|note):\s*)?(?:(?P<code>[A-Z]{1,5}\d{3,4})\s+)?(?P<message>.+?)(?:\s+\[(?P<code2>[^\]]+)\])?$'
+max_continuation = 3
+
+[[formats.rules]]
+id = "pip_uv_error"
+kind = "dependency"
+severity = "error"
+score = 92
+pattern = '^(?:ERROR:\s+(?:Could not find a version|No matching distribution|ResolutionImpossible)|×\s*No solution found)(?P<message>.*)$'
+continuation_patterns = ['^\s*(?:╰─>|│|ERROR:|hint:)']
+max_continuation = 10
+
+[formats.stack]
+header_pattern = '^Traceback \(most recent call last\):'
+frame_pattern = '^\s*File\s+"(?P<file>[^"]+)",\s+line\s+(?P<line>\d+)(?:,\s+in\s+(?P<fn>\S+))?'
+external_patterns = ['site-packages/', 'dist-packages/', '/usr/lib/python', '<frozen ', '/.venv/', '/venv/']
+innermost_is_root = true
+
+[[formats.tests]]
+pattern = '^FAILED\s+(?P<test>[^\s:]+\.py::\S+)'
+repro_template = "pytest {test} -vv"
+
+[[formats.hints]]
+id = "py_module_not_found"
+category = "missing_dependency"
+pattern = 'ModuleNotFoundError|ImportError'
+summary = "Python cannot import the requested package or module."
+fix = "Activate the right virtualenv/venv and install the missing package (`uv pip install` / `pip install`)."
+
+[[formats.hints]]
+id = "py_assertion"
+category = "test_assertion"
+pattern = 'AssertionError'
+summary = "A test assertion evaluated to false."
+fix = "Inspect the `E  assert ...` diff lines right below the innermost user frame and re-run with `pytest <test> -vv`."
+
+[[formats.hints]]
+id = "py_key_attr"
+category = "runtime_type"
+pattern = 'KeyError|AttributeError'
+summary = "Accessed a missing dict key or undefined attribute (possibly on `None`)."
+fix = "Check the innermost user frame above; guard optional values or use `.get()`."
+
+[[formats.hints]]
+id = "py_syntax_indent"
+category = "syntax"
+pattern = 'SyntaxError|IndentationError'
+summary = "Python failed to parse the source file before executing it."
+fix = "Fix syntax/indentation at the exact line shown and check mixed tabs vs spaces."
+
+# =============================================================================
+# GO
+# =============================================================================
+[[formats]]
+id = "go"
+display_name = "Go"
+aliases = ["golang"]
+priority = 103
+detect = [
+  { pattern = '^panic:\s+', weight = 14 },
+  { pattern = '^goroutine\s+\d+\s+\[', weight = 12 },
+  { pattern = '^---\s+FAIL:\s+Test\S+', weight = 14 },
+  { pattern = '^[^\s:]+\.go:\d+:\d+:\s+', weight = 10 },
+  { pattern = '^FAIL\s+\S+\s+\d+\.\d+s$', weight = 10 },
+]
+noise = [
+  '^===\s+RUN\s+',
+  '^===\s+PAUSE\s+',
+  '^===\s+CONT\s+',
+  '^---\s+PASS:',
+  '^ok\s+\S+\s+\d+\.\d+s',
+  '^\?\s+\S+\s+\[no test files\]',
+  '^go:\s+downloading\s+',
+]
+cascades = [
+  { pattern = '^FAIL\s+\S+\s+\d+\.\d+s$', reason = "Go package failure summary caused by failing tests above" },
+  { pattern = '^FAIL$', reason = "Go test runner final exit banner" },
+  { pattern = '^go:\s+exit status\s+\d+', reason = "Go command wrapper exit status" },
+]
+
+[[formats.rules]]
+id = "go_panic"
+kind = "panic"
+severity = "fatal"
+score = 108
+pattern = '^panic:\s*(?P<message>.+)$'
+continuation_patterns = ['^goroutine\s+\d+', '^\S+\(.*\)$', '^\s+\S+\.go:\d+', '^\s+created by\s+']
+max_continuation = 24
+
+[[formats.rules]]
+id = "go_compile_error"
+kind = "compile"
+severity = "error"
+score = 100
+pattern = '^(?P<file>[^\s:]+\.go):(?P<line>\d+)(?::(?P<col>\d+))?:\s*(?P<message>.+?)(?:\s+\((?P<code>(?:SA|ST|S|QF)\d{4})\))?$'
+continuation_patterns = ['^\s{2,}(?:have|want)\s+']
+max_continuation = 6
+
+[[formats.rules]]
+id = "go_test_fail"
+kind = "test"
+severity = "error"
+score = 92
+pattern = '^---\s+FAIL:\s+(?P<test>\S+)(?:\s+\((?P<duration>[^)]+)\))?'
+continuation_patterns = ['^\s+\S+\.go:\d+:', '^\s{4,}\S']
+max_continuation = 12
+
+[[formats.rules]]
+id = "go_module_error"
+kind = "dependency"
+severity = "error"
+score = 96
+pattern = '^go:\s*(?P<message>(?:missing go\.sum|updates to go\.mod|cannot find module|module .* provides package).+)$'
+max_continuation = 4
+
+[formats.stack]
+header_pattern = '^goroutine\s+\d+\s+\['
+frame_pattern = '^\s*(?P<file>[^\s:]+\.go):(?P<line>\d+)'
+external_patterns = ['/usr/local/go/', '/go/pkg/mod/', '^runtime/']
+innermost_is_root = false
+
+[[formats.tests]]
+pattern = '^---\s+FAIL:\s+(?P<test>\S+)'
+repro_template = "go test -v -run '^{test}$' ./..."
+
+[[formats.hints]]
+id = "go_mod_tidy"
+category = "dependency"
+pattern = 'missing go\.sum|updates to go\.mod|no required module'
+summary = "`go.mod` or `go.sum` is out of sync with imported packages."
+fix = "Run `go mod tidy` and commit the updated `go.mod`/`go.sum`."
+
+[[formats.hints]]
+id = "go_nil_deref"
+category = "runtime"
+pattern = 'nil pointer dereference'
+summary = "Dereferenced a nil pointer at runtime."
+fix = "Check the first non-runtime frame in the goroutine stack trace and guard the pointer before dereferencing."
+
+# =============================================================================
+# DOCKER / BUILDKIT
+# =============================================================================
+[[formats]]
+id = "docker"
+display_name = "Docker / BuildKit"
+aliases = ["buildkit", "dockerfile"]
+priority = 102
+detect = [
+  { pattern = '^#\d+\s+\[', weight = 10 },
+  { pattern = '^#\d+\s+ERROR:\s+process\s+"', weight = 16 },
+  { pattern = '^ERROR:\s+failed to solve:', weight = 15 },
+  { pattern = '^Step\s+\d+/\d+\s*:', weight = 10 },
+  { pattern = '^\s*---\>\s+[0-9a-f]{12}$', weight = 8 },
+]
+noise = [
+  '^#\d+\s+\d+\.\d+\s+(?:Get:|Hit:|Reading package|Building dependency|Unpacking|Preparing to unpack)',
+  '^#\d+\s+DONE\s+\d+\.\d+s',
+  '^#\d+\s+CACHED$',
+  '^#\d+\s+transferring\s+',
+  '^#\d+\s+sha256:',
+]
+cascades = [
+  { pattern = '^ERROR:\s+failed to solve:', reason = "BuildKit top-level failure caused by an earlier Dockerfile step" },
+  { pattern = '^#\d+\s+CANCELED$', reason = "Parallel build stage cancelled after another stage failed" },
+]
+
+[[formats.rules]]
+id = "docker_buildkit_error"
+kind = "build"
+severity = "error"
+score = 90
+pattern = '^#(?P<code>\d+)\s+ERROR:\s+(?P<message>.+)$'
+continuation_patterns = ['^------$', '^>\s+\[', '^\s*\d+\s*\|\s*', '^#\d+\s+']
+max_continuation = 14
+
+[[formats.rules]]
+id = "docker_legacy_error"
+kind = "build"
+severity = "error"
+score = 88
+pattern = "^The command '(?P<message>.+)' returned a non-zero code:\\s*(?P<exit_code>\\d+)"
+max_continuation = 4
+
+[[formats.rules]]
+id = "docker_apt_error"
+kind = "dependency"
+severity = "fatal"
+score = 108
+pattern = '^(?:#\d+\s+(?:\d+\.\d+\s+)?)?(?:E:\s+(?P<message>(?:Unable to locate package|Failed to fetch|Sub-process .* returned an error).*))$'
+max_continuation = 4
+
+[[formats.hints]]
+id = "docker_apt_locate"
+category = "dependency"
+pattern = 'Unable to locate package'
+summary = "apt package index is missing or the package name does not exist in this base image."
+fix = "Run `apt-get update` in the same `RUN` layer before `apt-get install`, or check package name for the distro version."
+
+[[formats.hints]]
+id = "docker_exit_127"
+category = "missing_binary"
+pattern = 'exit code:\s*127|not found'
+summary = "Command inside the Dockerfile `RUN` step was not found (exit code 127)."
+fix = "Install the missing tool earlier in the stage, or check `PATH` and script line endings (CRLF breaks shebangs)."
+
+# =============================================================================
+# JAVA / JVM / GRADLE / MAVEN
+# =============================================================================
+[[formats]]
+id = "jvm"
+display_name = "Java / JVM / Gradle / Maven"
+aliases = ["java", "kotlin", "gradle", "maven", "mvn"]
+priority = 101
+detect = [
+  { pattern = '^Caused by:\s+[a-zA-Z0-9_.]+(?:Exception|Error)', weight = 14 },
+  { pattern = '^Exception in thread\s+"', weight = 14 },
+  { pattern = '^\s*at\s+[a-z][a-z0-9_.]+\.[A-Z]\w*\.\w+\([^)]+\.(?:java|kt):\d+\)', weight = 10 },
+  { pattern = '^>\s+Task\s+:\S+\s+FAILED', weight = 14 },
+  { pattern = '^\[ERROR\]\s+', weight = 8 },
+]
+noise = [
+  '^>\s+Task\s+:\S+\s+UP-TO-DATE$',
+  '^>\s+Task\s+:\S+\s+NO-SOURCE$',
+  '^>\s+Task\s+:\S+\s+SKIPPED$',
+  '^\[INFO\]\s+Downloading',
+  '^\[INFO\]\s+Downloaded',
+]
+cascades = [
+  { pattern = '^FAILURE:\s*Build failed with an exception', reason = "Gradle top-level failure banner" },
+  { pattern = '^BUILD FAILED in\s+', reason = "Gradle final summary line" },
+  { pattern = '^\[ERROR\]\s+Failed to execute goal\b', reason = "Maven goal wrapper failed after underlying errors" },
+  { pattern = '^\[ERROR\]\s+To see the full stack trace', reason = "Maven footer hint" },
+  { pattern = '^\[ERROR\]\s+Re-run Maven using', reason = "Maven footer hint" },
+  { pattern = '^\[ERROR\]\s+BUILD FAILURE', reason = "Maven final summary banner" },
+]
+
+[[formats.rules]]
+id = "jvm_caused_by"
+kind = "runtime"
+severity = "error"
+score = 104
+pattern = '^Caused by:\s+(?P<code>[A-Za-z0-9_.$]+(?:Exception|Error))(?::\s*(?P<message>.+))?$'
+continuation_patterns = ['^\s+at\s+', '^\s+\.\.\.\s+\d+\s+more']
+max_continuation = 20
+
+[[formats.rules]]
+id = "jvm_exception"
+kind = "runtime"
+severity = "error"
+score = 92
+pattern = '^(?:Exception in thread "[^"]+"\s+)?(?P<code>[A-Za-z0-9_.$]+(?:Exception|Error))(?::\s*(?P<message>.+))?$'
+continuation_patterns = ['^\s+at\s+', '^\s+\.\.\.\s+\d+\s+more']
+max_continuation = 20
+
+[[formats.rules]]
+id = "gradle_task_failed"
+kind = "build"
+severity = "error"
+score = 74
+is_cascade = true
+pattern = '^>\s+Task\s+(?P<test>:\S+)\s+FAILED$'
+max_continuation = 4
+
+[[formats.rules]]
+id = "maven_error"
+kind = "build"
+severity = "error"
+score = 84
+pattern = '^\[ERROR\]\s+(?P<message>.+)$'
+exclude_pattern = '^\[ERROR\]\s+(?:Failed to execute goal|To see the full|Re-run Maven|For more information|\[Help \d+\]|BUILD FAILURE)'
+location_pattern = '(?P<file>[^\s:\[\]]+\.(?:java|kt)):(?:\[?(?P<line>\d+)(?:,(?P<col>\d+))?\]?)'
+max_continuation = 3
+
+[formats.stack]
+header_pattern = '^(?:Exception in thread|Caused by:|[A-Za-z0-9_.$]+(?:Exception|Error))'
+frame_pattern = '^\s*at\s+(?P<fn>[^(\s]+)\((?P<file>[^:)]+):(?P<line>\d+)\)'
+external_patterns = ['^java\.', '^javax\.', '^jdk\.', '^sun\.', '^org\.gradle\.', '^org\.apache\.maven\.', '^org\.junit\.']
+innermost_is_root = false
+
+[formats.causal_chain]
+enabled = true
+link_pattern = '^Caused by:\s*(?P<message>.+)$'
+tail_is_root = true
+
+[[formats.repro_hints]]
+pattern = '>\s+Task\s+(?P<task>:\S+)\s+FAILED'
+template = "./gradlew {task} --stacktrace"
+
+[[formats.hints]]
+id = "jvm_class_not_found"
+category = "missing_dependency"
+pattern = 'NoClassDefFoundError|ClassNotFoundException'
+summary = "Required JVM class was missing from the runtime classpath."
+fix = "Verify dependency scope (`implementation` vs `compileOnly`) and check for conflicting transitive versions."
+
+[[formats.hints]]
+id = "jvm_npe"
+category = "runtime"
+pattern = 'NullPointerException'
+summary = "Attempted to dereference a null object reference."
+fix = "Check the deepest `Caused by:` block and its first application stack frame."
+
+# =============================================================================
+# C / C++ / GCC / CLANG / MAKE / CMAKE
+# =============================================================================
+[[formats]]
+id = "c_cpp"
+display_name = "C / C++ / Make / CMake"
+aliases = ["c", "cpp", "gcc", "clang", "make", "cmake"]
+priority = 100
+detect = [
+  { pattern = '^[^\s:]+:\d+:\d+:\s*(?:fatal\s+)?error:', weight = 12 },
+  { pattern = '^CMake Error at\s+', weight = 14 },
+  { pattern = '^make(?:\[\d+\])?:\s+\*\*\*\s+', weight = 12 },
+  { pattern = "undefined reference to\\s+[`'\"]", weight = 12 },
+  { pattern = '^collect2:\s*error:\s*ld returned', weight = 14 },
+]
+noise = [
+  '^make(?:\[\d+\])?:\s+(?:Entering|Leaving) directory',
+  '^--\s+(?:Check|Detecting|Looking|Found|Configuring done|Generating done)',
+]
+cascades = [
+  { pattern = '^make(?:\[\d+\])?:\s+\*\*\*\s+.*Error\s+\d+', reason = "make aborted after a compiler or linker command failed" },
+  { pattern = '^collect2:\s*error:\s*ld returned\s+\d+\s+exit status', reason = "Linker wrapper exited after undefined symbol errors" },
+  { pattern = '^CMake Error:.*not run', reason = "Follow-on CMake error" },
+]
+
+[[formats.rules]]
+id = "gcc_clang_error"
+kind = "compile"
+severity = "error"
+score = 100
+pattern = '^(?P<file>[^\s:]+):(?P<line>\d+):(?P<col>\d+):\s*(?P<severity>fatal error|error|warning):\s*(?P<message>.+)$'
+continuation_patterns = ['^\s*\d+\s*\|', '^\s*\^', '^\s*\|', '^\s*note:']
+note_pattern = '^\s*[^\s]*note:\s*(?P<note>.+)$'
+max_continuation = 10
+
+[[formats.rules]]
+id = "ld_undefined_ref"
+kind = "linker"
+severity = "error"
+score = 98
+pattern = "^(?:(?P<file>[^\\s:]+):(?P<line>\\d+):\\s*)?undefined reference to\\s+[`'\"](?P<symbol>[^`'\"]+)[`'\"]"
+max_continuation = 3
+
+[[formats.rules]]
+id = "cmake_error"
+kind = "build"
+severity = "error"
+score = 96
+pattern = '^CMake Error(?: at (?P<file>[^:\s]+):(?P<line>\d+))?.*:\s*(?P<message>.*)$'
+continuation_patterns = ['^\s{2,}']
+max_continuation = 10
+
+[[formats.hints]]
+id = "c_missing_header"
+category = "missing_dependency"
+pattern = 'No such file or directory'
+summary = "Header file was not found in include paths."
+fix = "Install the library's `-dev` / `-devel` package or pass the include directory with `-I` / CMake `target_include_directories`."
+
+[[formats.hints]]
+id = "c_undefined_ref"
+category = "linker"
+pattern = 'undefined reference to'
+summary = "Symbol was declared in headers but missing at link time."
+fix = "Add the missing object file or library flag (`-l<lib>` in correct link order) to your linker command."
+
+# =============================================================================
+# SWIFT
+# =============================================================================
+[[formats]]
+id = "swift"
+display_name = "Swift"
+aliases = ["swiftc", "spm", "xcode"]
+priority = 100
+detect = [
+  { pattern = '^[^\s:]+\.swift:\d+:\d+:\s*(?:error|warning|note):', weight = 14 },
+  { pattern = '^Fatal error:.*file\s+\S+\.swift', weight = 14 },
+]
+noise = ['^Building for debugging', '^\[\d+/\d+\]\s+Compiling\s+']
+cascades = [{ pattern = '^error:\s*fatalError\b', reason = "SwiftPM aborted after compiler errors" }]
+
+[[formats.rules]]
+id = "swift_diag"
+kind = "compile"
+severity = "error"
+score = 100
+pattern = '^(?P<file>[^\s:]+\.swift):(?P<line>\d+):(?P<col>\d+):\s*(?P<severity>error|warning|note):\s*(?P<message>.+)$'
+continuation_patterns = ['^\s*\|', '^\s*\^', '^\s*note:']
+max_continuation = 8
+
+[[formats.rules]]
+id = "swift_fatal"
+kind = "panic"
+severity = "fatal"
+score = 106
+pattern = '^(?P<file>[^\s:]+\.swift):(?P<line>\d+):\s*Fatal error:\s*(?P<message>.+)$'
+max_continuation = 6
+
+# =============================================================================
+# C# / .NET / ASP.NET CORE / MSBUILD
+# =============================================================================
+[[formats]]
+id = "csharp"
+display_name = "C# / .NET / ASP.NET"
+aliases = ["cs", "dotnet", "msbuild", "aspnet"]
+priority = 100
+detect = [
+  { pattern = '\(\d+,\d+\):\s*(?:error|warning)\s+(?:CS|MSB|CA|NU)\d{4}:', weight = 14 },
+  { pattern = '^Unhandled exception\.\s+System\.', weight = 14 },
+  { pattern = '^\s*at\s+[A-Za-z0-9_.]+\(.*\)\s+in\s+.*\.cs:line\s+\d+', weight = 12 },
+]
+noise = ['^\s*Determining projects to restore', '^\s*All projects are up-to-date for restore', '^\s*Passed!\s+']
+cascades = [{ pattern = '^Build FAILED\.', reason = "MSBuild/dotnet summary after compiler errors" }]
+
+[[formats.rules]]
+id = "csharp_msbuild"
+kind = "compile"
+severity = "error"
+score = 100
+pattern = '^(?P<file>[^\s(]+)\((?P<line>\d+),(?P<col>\d+)\):\s*(?P<severity>error|warning)\s+(?P<code>(?:CS|MSB|CA|NU)\d{4}):\s*(?P<message>.+)$'
+max_continuation = 4
+
+[[formats.rules]]
+id = "dotnet_unhandled"
+kind = "runtime"
+severity = "fatal"
+score = 106
+pattern = '^Unhandled exception\.\s+(?P<code>[A-Za-z0-9_.]+Exception):\s*(?P<message>.+)$'
+continuation_patterns = ['^\s+at\s+', '^\s+--->']
+max_continuation = 20
+
+[formats.stack]
+header_pattern = '^Unhandled exception\.'
+frame_pattern = '^\s*at\s+(?P<fn>[^(\s]+)\([^)]*\)(?:\s+in\s+(?P<file>.+?):line\s+(?P<line>\d+))?'
+external_patterns = ['^System\.', '^Microsoft\.']
+innermost_is_root = false
+
+# =============================================================================
+# DART / FLUTTER
+# =============================================================================
+[[formats]]
+id = "dart"
+display_name = "Dart / Flutter"
+aliases = ["flutter"]
+priority = 100
+detect = [
+  { pattern = '^\s*(?:error|warning|info)\s*[-•]\s+.*•\s+\S+\.dart:\d+:\d+\s*•\s+[a-z0-9_]+', weight = 14 },
+  { pattern = '^[^\s:]+\.dart:\d+:\d+:\s*Error:', weight = 14 },
+  { pattern = 'RenderFlex overflowed by', weight = 14 },
+]
+noise = ['^Analyzing\s+', '^Running Gradle task']
+cascades = [{ pattern = '^Target kernel_snapshot failed:', reason = "Flutter build stopped after Dart compiler error" }]
+
+[[formats.rules]]
+id = "dart_analyzer_bullet"
+kind = "compile"
+severity = "error"
+score = 98
+pattern = '^\s*(?P<severity>error|warning|info)\s*[-•]\s*(?P<message>.+?)\s*[-•]\s*(?P<file>[^\s:]+\.dart):(?P<line>\d+):(?P<col>\d+)\s*[-•]\s*(?P<code>[a-z0-9_]+)$'
+max_continuation = 3
+
+[[formats.rules]]
+id = "dart_compile_err"
+kind = "compile"
+severity = "error"
+score = 100
+pattern = '^(?P<file>[^\s:]+\.dart):(?P<line>\d+):(?P<col>\d+):\s*Error:\s*(?P<message>.+)$'
+max_continuation = 6
+
+[[formats.rules]]
+id = "flutter_overflow"
+kind = "framework"
+severity = "error"
+score = 94
+pattern = 'RenderFlex overflowed by\s+(?P<message>.+)$'
+max_continuation = 4
+
+# =============================================================================
+# RUBY / RAILS / RSPEC / BUNDLER
+# =============================================================================
+[[formats]]
+id = "ruby"
+display_name = "Ruby / Rails / RSpec"
+aliases = ["rb", "rails", "rspec", "bundle", "rubocop"]
+priority = 99
+detect = [
+  { pattern = '^\S+\.rb:\d+:in\s+`', weight = 12 },
+  { pattern = '^rspec\s+\S+_spec\.rb:\d+', weight = 14 },
+  { pattern = '(?:NoMethodError|NameError|LoadError|SyntaxError|ActiveRecord::\w+):', weight = 12 },
+  { pattern = '^[A-Z][A-Za-z]+/[A-Za-z0-9_]+:', weight = 8 },
+]
+noise = ['^Fetching gem metadata', '^Using\s+\S+\s+\d+\.\d+']
+cascades = [{ pattern = '^rake aborted!', reason = "Rake aborted after underlying Ruby/Rails exception" }]
+
+[[formats.rules]]
+id = "ruby_exception"
+kind = "runtime"
+severity = "error"
+score = 100
+pattern = "^(?:(?P<file>[^\\s:]+\\.rb):(?P<line>\\d+)(?::in\\s+`[^`]+')?:\\s*)?(?P<code>(?:[A-Za-z0-9_]+::)*[A-Za-z0-9_]+(?:Error|Exception)):\\s*(?P<message>.+)$"
+continuation_patterns = ['^\s+from\s+\S+\.rb:\d+']
+max_continuation = 18
+
+[[formats.rules]]
+id = "rubocop_offense"
+kind = "lint"
+severity = "warning"
+score = 60
+pattern = '^(?P<file>[^\s:]+\.rb):(?P<line>\d+):(?P<col>\d+):\s*[CWEF]:\s*(?P<code>[A-Z][A-Za-z]+/[A-Za-z0-9_]+):\s*(?P<message>.+)$'
+max_continuation = 2
+
+# =============================================================================
+# PHP / COMPOSER / LARAVEL / SYMFONY
+# =============================================================================
+[[formats]]
+id = "php"
+display_name = "PHP / Laravel / Symfony"
+aliases = ["laravel", "symfony", "composer", "phpunit"]
+priority = 99
+detect = [
+  { pattern = '^PHP\s+(?:Fatal|Parse|Warning|Notice|Deprecated)\s*error:', weight = 14 },
+  { pattern = '^Fatal error:.*in\s+\S+\.php\s+on line\s+\d+', weight = 14 },
+  { pattern = 'Illuminate\\|Symfony\\Component\\', weight = 12 },
+]
+noise = ['^Installing dependencies from lock file', '^Generating optimized autoload files']
+cascades = [{ pattern = '^Script .* handling the .* event returned with error code', reason = "Composer script wrapper failed" }]
+
+[[formats.rules]]
+id = "php_fatal_parse"
+kind = "runtime"
+severity = "fatal"
+score = 104
+pattern = '^(?:PHP\s+)?(?P<severity>Fatal error|Parse error|Warning|Notice):\s*(?P<message>.+?)\s+in\s+(?P<file>\S+\.php)(?:\s+on line\s+|:)(?P<line>\d+)$'
+continuation_patterns = ['^Stack trace:', '^#\d+\s+']
+max_continuation = 16
+
+# =============================================================================
+# ELIXIR / MIX / PHOENIX
+# =============================================================================
+[[formats]]
+id = "elixir"
+display_name = "Elixir / Mix / Phoenix"
+aliases = ["ex", "mix", "phoenix", "liveview"]
+priority = 99
+detect = [
+  { pattern = '^\*\*\s+\([A-Za-z0-9_.]*(?:Error|Exception)\)', weight = 14 },
+  { pattern = '^\s+\(\w+\)\s+\S+\.ex:\d+:', weight = 10 },
+  { pattern = '^== Compilation error in file\s+\S+\.ex ==$', weight = 14 },
+]
+noise = ['^Compiling\s+\d+\s+files\s+\(\.ex\)', '^Generated\s+\S+\s+app$']
+cascades = [{ pattern = '^EXIT\s+STATUS', reason = "Mix exited after compile/test failure" }]
+
+[[formats.rules]]
+id = "elixir_exception"
+kind = "runtime"
+severity = "error"
+score = 102
+pattern = '^\*\*\s+\((?P<code>[A-Za-z0-9_.]+(?:Error|Exception))\)\s+(?P<message>.+)$'
+continuation_patterns = ['^\s+\([^)]+\)\s+', '^\s+\S+\.exs?:\d+:']
+max_continuation = 18
+
+# =============================================================================
+# ZIG
+# =============================================================================
+[[formats]]
+id = "zig"
+display_name = "Zig"
+aliases = ["ziglang"]
+priority = 99
+detect = [
+  { pattern = '^[^\s:]+\.zig:\d+:\d+:\s*(?:error|warning|note):', weight = 14 },
+]
+noise = ['^\s*\[\d+/\d+\]\s+']
+cascades = [{ pattern = '^error:\s*the following command failed', reason = "Zig build runner aborted after compiler error" }]
+
+[[formats.rules]]
+id = "zig_compile_err"
+kind = "compile"
+severity = "error"
+score = 100
+pattern = '^(?P<file>[^\s:]+\.zig):(?P<line>\d+):(?P<col>\d+):\s*(?P<severity>error|warning|note):\s*(?P<message>.+)$'
+continuation_patterns = ['^\s*\|', '^\s*\^', '^referenced by:']
+max_continuation = 10
+
+# =============================================================================
+# SHELL / BASH / POSIX
+# =============================================================================
+[[formats]]
+id = "shell"
+display_name = "Shell / Bash / POSIX"
+aliases = ["bash", "sh", "zsh", "shellcheck"]
+priority = 90
+detect = [
+  { pattern = '^(?:bash|sh|zsh):\s+line\s+\d+:', weight = 12 },
+  { pattern = 'command not found$|syntax error near unexpected token', weight = 12 },
+  { pattern = '^In\s+\S+\s+line\s+\d+:', weight = 10 },
+]
+noise = []
+cascades = []
+
+[[formats.rules]]
+id = "shell_line_error"
+kind = "runtime"
+severity = "error"
+score = 92
+pattern = '^(?P<file>bash|sh|zsh|\S+\.sh):\s*(?:line\s+)?(?P<line>\d+):\s*(?P<message>.+)$'
+max_continuation = 3
+
+[[formats.rules]]
+id = "shellcheck_code"
+kind = "lint"
+severity = "warning"
+score = 72
+pattern = '^.*(?P<code>SC\d{4})\s*\((?P<severity>error|warning|info|style)\):\s*(?P<message>.+)$'
+max_continuation = 3
+
+# =============================================================================
+# GENERIC FALLBACK (ALWAYS AVAILABLE)
+# =============================================================================
+[[formats]]
+id = "generic"
+display_name = "Generic Log"
+aliases = ["plain", "text", "any"]
+priority = 1
+detect = []
+noise = []
+cascades = []
+
+[[formats.rules]]
+id = "generic_fatal"
+kind = "runtime"
+severity = "fatal"
+score = 95
+pattern = '(?i)\b(?:fatal|panic|segfault|segmentation fault|oom[- ]?kill|out of memory|core dumped)\b[:\s-]*(?P<message>.*)$'
+max_continuation = 6
+
+[[formats.rules]]
+id = "generic_error"
+kind = "runtime"
+severity = "error"
+score = 78
+pattern = '(?i)^(?:(?P<file>[a-zA-Z0-9_./\-]+):(?P<line>\d+)(?::(?P<col>\d+))?:\s*)?(?:error|err|exception|failed|failure)\b(?:\[(?P<code>[^\]]+)\])?[:\s]+(?P<message>.+)$'
+max_continuation = 5
+
+[[formats.rules]]
+id = "generic_warn"
+kind = "lint"
+severity = "warning"
+score = 24
+pattern = '(?i)^(?:warn|warning)\b[:\s]+(?P<message>.+)$'
+max_continuation = 2
